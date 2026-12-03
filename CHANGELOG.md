@@ -6,7 +6,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-03
+
+### Added
+- Sidekiq 6.5 support (dependency is now `>= 6.5, < 9.0`).
+- `SidekiqBus.redis_handler` is now optional. When unset, SidekiqBus uses `Sidekiq.redis`, adding back the
+  redis-rb `sadd?` helper that queue-bus needs on Sidekiq 7+. Setting a handler still works as before, and
+  `SidekiqBus.redis_handler=` now accepts `nil` to clear it.
+- `SidekiqBus.redis_handler` reader.
+- Heartbeat uses Sidekiq Enterprise periodic jobs when Sidekiq Enterprise is loaded, and sidekiq-scheduler otherwise.
+- Appraisal matrix (Sidekiq 6.5 / 7 / 8 x json 2 / 3) and rubocop configuration.
+- README: requirements, heartbeat, web UI authentication guidance, Sidekiq 7 queue weighting, local-mode details.
+
 ### Changed
+- [BREAKING] `sidekiq-scheduler` is no longer a runtime dependency. If you use `QueueBus.heartbeat!` without
+  Sidekiq Enterprise, add `sidekiq-scheduler` (`>= 5.0`) to your Gemfile; SidekiqBus raises if it is missing.
+- [BREAKING] Requires Ruby `>= 3.1`.
+- [BREAKING] Requires queue-bus `>= 0.13.6`.
+- [BREAKING] `POST /bus/unsubscribe` now returns 404 unless the name is a registered bus application.
+- Adds `base64` and `logger` as dependencies (no longer default gems on newer Rubies).
+- Includes `Sidekiq::Job` instead of the deprecated `Sidekiq::Worker` alias.
+- Upgrading an app that used sidekiq-scheduler for the heartbeat and now runs Sidekiq Enterprise: the heartbeat
+  is registered as an Enterprise periodic job, but the old `sidekiqbus_heartbeat` entry persists in Redis and can
+  keep firing alongside it (the heartbeat's lock prevents duplicate publishes). Remove it once with
+  `Sidekiq.remove_schedule('sidekiqbus_heartbeat')` and drop `sidekiq-scheduler` from your Gemfile.
+- Web UI reads the search query from `request.params`, and falls back to the Sidekiq 6.5 registration API when
+  `Sidekiq::Web.configure` is unavailable.
+- Code style cleanup to satisfy rubocop; no behavior change.
+
+### Upgrading from 3.0.x
+Nothing is required if you already set `SidekiqBus.redis_handler`, run Sidekiq Enterprise, or don't call
+`QueueBus.heartbeat!`. Otherwise add `sidekiq-scheduler` to your Gemfile. You may now drop `redis_handler` and let
+SidekiqBus use `Sidekiq.redis`, provided queue-bus data lives in the same Redis database as Sidekiq.
 
 ## [3.0.0] - 2026-06-05
 

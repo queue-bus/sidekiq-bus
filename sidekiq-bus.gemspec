@@ -16,12 +16,18 @@ Gem::Specification.new do |s|
   s.executables   = `git ls-files -- bin/*`.split("\n").map{ |f| File.basename(f) }
   s.require_paths = ["lib"]
 
-  s.add_dependency('queue-bus', ['>= 0.7', '< 1'])
+  s.required_ruby_version = '>= 3.1'
+
+  s.add_dependency('queue-bus', ['>= 0.13.6', '< 1'])
   s.add_dependency('redis', ['>= 4.0', '< 6.0'])
-  s.add_dependency('sidekiq', ['>= 7.3', '< 9.0'])
-  s.add_dependency('sidekiq-scheduler', ['>= 5.0', '< 7.0'])
+  s.add_dependency('sidekiq', ['>= 6.5', '< 9.0'])
+  # sidekiq/web needs base64 (no longer a default gem as of Ruby 3.4) and, on Sidekiq 6.5,
+  # logger (no longer a default gem as of Ruby 4.0).
+  s.add_dependency('base64')
+  s.add_dependency('logger')
 
   s.add_development_dependency("rspec")
+  s.add_development_dependency("sidekiq-scheduler")
   s.add_development_dependency("pry")
   s.add_development_dependency("timecop")
   s.add_development_dependency("json_pure")

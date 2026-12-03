@@ -18,13 +18,11 @@ describe 'adapter is set' do
     let(:config) { spy('Sidekiq') }
 
     around do |example|
-      begin
-        old = Sidekiq.default_configuration[:lifecycle_events][:startup]
-        Sidekiq.default_configuration[:lifecycle_events][:startup] = []
-        example.run
-      ensure
-        Sidekiq.default_configuration[:lifecycle_events][:startup] = old
-      end
+      old = sidekiq_config[:lifecycle_events][:startup]
+      sidekiq_config[:lifecycle_events][:startup] = []
+      example.run
+    ensure
+      sidekiq_config[:lifecycle_events][:startup] = old
     end
 
     before do
@@ -46,7 +44,7 @@ describe 'adapter is set' do
 
       it 'has scheduled the queue bus worker' do
         expect(Sidekiq.get_schedule('sidekiqbus_heartbeat')['class'])
-          .to eq ::QueueBus::Worker.name
+          .to eq QueueBus::Worker.name
       end
 
       it 'will run the heartbeat proxy' do
@@ -65,7 +63,7 @@ describe 'adapter is set' do
         allow(Sidekiq::Scheduler.instance).to receive(:dynamic).and_return(true)
 
         # Simulate running startup events
-        Sidekiq.default_configuration[:lifecycle_events][:startup].each(&:call)
+        sidekiq_config[:lifecycle_events][:startup].each(&:call)
       end
 
       it_behaves_like 'a scheduled heartbeat'
@@ -76,10 +74,39 @@ describe 'adapter is set' do
         allow(Sidekiq::Scheduler.instance).to receive(:dynamic).and_return(false)
 
         # Simulate running startup events
-        Sidekiq.default_configuration[:lifecycle_events][:startup].each(&:call)
+        sidekiq_config[:lifecycle_events][:startup].each(&:call)
       end
 
       it_behaves_like 'a scheduled heartbeat'
+    end
+  end
+
+  describe '.setup_heartbeat! with Sidekiq Enterprise' do
+    # Sidekiq Enterprise is proprietary, so stand in for the pieces of its API the adapter touches.
+    let(:manager) { instance_double('PeriodicManager', register: nil) }
+    let(:config) { double('Sidekiq config') }
+
+    before do
+      stub_const('Sidekiq::Enterprise', Module.new)
+      allow(config).to receive(:periodic).and_yield(manager)
+      allow(Sidekiq).to receive(:configure_server).and_yield(config)
+    end
+
+    it 'registers a per-minute periodic job for the heartbeat' do
+      QueueBus.adapter.setup_heartbeat!('bus_incoming')
+
+      expect(manager).to have_received(:register).with(
+        '* * * * *',
+        QueueBus::Worker.name,
+        args: [{ bus_class_proxy: 'QueueBus::Heartbeat' }.to_json],
+        queue: 'bus_incoming'
+      )
+    end
+
+    it 'does not load or configure sidekiq-scheduler' do
+      expect(Sidekiq).not_to receive(:set_schedule)
+
+      QueueBus.adapter.setup_heartbeat!('bus_incoming')
     end
   end
 end

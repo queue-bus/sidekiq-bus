@@ -2,14 +2,17 @@
 
 require 'queue-bus'
 require 'sidekiq_bus/adapter'
+require 'sidekiq_bus/redis_compat'
 require 'sidekiq_bus/version'
 require 'sidekiq_bus/server'
 require 'sidekiq_bus/middleware/retry'
 
 module SidekiqBus
-  ConfigurationError = Class.new(StandardError)
-  REDIS_HANDLER_ERROR_MESSAGE = 'Please set SidekiqBus.redis_handler to a Callable that accepts a block and yields a '\
-        'Redis instance. See the SidekiqBus README for more details.'
+  class ConfigurationError < StandardError; end
+
+  REDIS_HANDLER_ERROR_MESSAGE =
+    'SidekiqBus.redis_handler must be a Callable that accepts a block and yields a ' \
+    'Redis instance. See the SidekiqBus README for more details.'
 
   # This method will analyze the current queues and generate an array that
   # can operate as the sidekiq queues configuration. It should be based on how
@@ -47,25 +50,33 @@ module SidekiqBus
     entries.flat_map { |e| Array.new(e.weight, e.queue) }
   end
 
+  # Optionally route QueueBus Redis traffic through your own pool (see README).
+  # When unset, SidekiqBus falls back to Sidekiq.redis.
   def self.redis_handler=(handler)
-    unless handler.respond_to?(:call)
+    unless handler.nil? || handler.respond_to?(:call)
       raise ConfigurationError, REDIS_HANDLER_ERROR_MESSAGE
     end
+
     @redis_handler = handler
   end
 
-  def self.redis(&block)
-    raise ConfigurationError, REDIS_HANDLER_ERROR_MESSAGE unless @redis_handler
-    @redis_handler.call(&block)
+  def self.redis_handler
+    @redis_handler
   end
 
-  def self.validate_redis_handler
+  # Retained for backwards compatibility; intentionally a no-op.
+  def self.validate_redis_handler; end
+
+  def self.redis(&block)
+    return @redis_handler.call(&block) if @redis_handler
+
+    ::Sidekiq.redis { |conn| block.call(RedisCompat.patch(conn)) }
   end
 end
 
 if QueueBus.has_adapter?
   warn '[SidekiqBus] Not setting adapter on queue-bus because ' \
-      "#{QueueBus.adapter.class.name} is already the adapter"
+       "#{QueueBus.adapter.class.name} is already the adapter"
 else
   QueueBus.adapter = QueueBus::Adapters::Sidekiq.new
 end

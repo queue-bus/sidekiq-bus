@@ -3,41 +3,16 @@
 require 'timecop'
 require 'queue-bus'
 require 'adapter/support'
-require 'pry'
-require 'redis'
-
-# Require some private Sidekiq APIs to simulate internal scheduling behavior
-require "sidekiq/capsule"
-
 reset_test_adapter
 
-# Use real Redis for testing to ensure compatibility with Sidekiq's Lua scripts
-redis_url = ENV.fetch('REDIS_URL', 'redis://localhost:6379/15')
-
-# Check Redis connection before running tests
-begin
-  test_redis = Redis.new(url: redis_url)
-  test_redis.ping
-  test_redis.disconnect!
-rescue Redis::CannotConnectError, Errno::ECONNREFUSED => e
-  puts "\n❌ Redis connection failed!"
-  puts "   URL: #{redis_url}"
-  puts "   Error: #{e.message}"
-  puts "\n💡 To fix this:"
-  puts "   • Start Redis with Docker: docker-compose up -d redis"
-  puts "   • Or start Redis locally: redis-server"
-  puts "   • Or set REDIS_URL environment variable to a running Redis instance"
-  puts "\n"
-  exit 1
-rescue => e
-  puts "\n❌ Unexpected error connecting to Redis:"
-  puts "   #{e.class}: #{e.message}"
-  puts "\n"
-  exit 1
+# Each appraisal gemfile gets its own Redis database so the gemfiles can run in parallel without
+# `flushdb` in one run wiping data out from under another. Outside appraisal (or when REDIS_URL is
+# set explicitly) behavior is unchanged: database 15 by default.
+unless ENV['REDIS_URL']
+  gemfiles = Dir[File.expand_path('../gemfiles/*.gemfile', __dir__)]
+  index = gemfiles.index(File.expand_path(ENV['BUNDLE_GEMFILE'].to_s))
+  ENV['REDIS_URL'] = "redis://localhost:6379/#{index ? 14 - index : 15}"
 end
-
-redis_pool = ConnectionPool.new { Redis.new(url: redis_url) }
-SidekiqBus.redis_handler = redis_pool.method(:with).to_proc
 
 require 'fileutils'
 
@@ -48,19 +23,21 @@ FileUtils.touch(log_file)
 
 logger = Logger.new(File.open(log_file, 'a'))
 
+if Sidekiq.respond_to?(:default_configuration)
+  Sidekiq.default_configuration.logger = logger
+else
+  Sidekiq.logger = logger
+end
 QueueBus.logger = logger
 
-Sidekiq.configure_server do |config|
-  config.redis = { url: redis_url }
-  config.logger = logger
+# Sidekiq 8.1 deprecates `require 'sidekiq/testing'` in favor of Sidekiq.testing!.
+if Sidekiq.respond_to?(:testing!)
+  Sidekiq.testing!(:fake)
+else
+  require 'sidekiq/testing'
 end
-
-Sidekiq.configure_client do |config|
-  config.redis = { url: redis_url }
-  config.logger = logger
-end
-
-require 'sidekiq/testing'
+# Sidekiq::Config#default_capsule needs this; Sidekiq only requires it from the CLI boot path.
+require 'sidekiq/capsule' if Sidekiq.respond_to?(:default_configuration)
 
 module QueueBus
   class Runner
@@ -91,6 +68,9 @@ module QueueBus
   end
 end
 
+def sidekiq_config
+  Sidekiq.respond_to?(:default_configuration) ? Sidekiq.default_configuration : Sidekiq
+end
 
 def test_sub(event_name, queue = 'default')
   matcher = { 'bus_event_type' => event_name }
@@ -123,7 +103,7 @@ RSpec.configure do |config|
   end
   config.after(:each) do
     begin
-      QueueBus.redis(&:flushall)
+      QueueBus.redis(&:flushdb)
     rescue StandardError
     end
     QueueBus.send(:reset)
