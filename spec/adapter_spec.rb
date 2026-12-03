@@ -18,13 +18,11 @@ describe 'adapter is set' do
     let(:config) { spy('Sidekiq') }
 
     around do |example|
-      begin
-        old = Sidekiq.default_configuration[:lifecycle_events][:startup]
-        Sidekiq.default_configuration[:lifecycle_events][:startup] = []
-        example.run
-      ensure
-        Sidekiq.default_configuration[:lifecycle_events][:startup] = old
-      end
+      old = sidekiq_config[:lifecycle_events][:startup]
+      sidekiq_config[:lifecycle_events][:startup] = []
+      example.run
+    ensure
+      sidekiq_config[:lifecycle_events][:startup] = old
     end
 
     before do
@@ -46,7 +44,7 @@ describe 'adapter is set' do
 
       it 'has scheduled the queue bus worker' do
         expect(Sidekiq.get_schedule('sidekiqbus_heartbeat')['class'])
-          .to eq ::QueueBus::Worker.name
+          .to eq QueueBus::Worker.name
       end
 
       it 'will run the heartbeat proxy' do
@@ -65,7 +63,7 @@ describe 'adapter is set' do
         allow(Sidekiq::Scheduler.instance).to receive(:dynamic).and_return(true)
 
         # Simulate running startup events
-        Sidekiq.default_configuration[:lifecycle_events][:startup].each(&:call)
+        sidekiq_config[:lifecycle_events][:startup].each(&:call)
       end
 
       it_behaves_like 'a scheduled heartbeat'
@@ -76,7 +74,7 @@ describe 'adapter is set' do
         allow(Sidekiq::Scheduler.instance).to receive(:dynamic).and_return(false)
 
         # Simulate running startup events
-        Sidekiq.default_configuration[:lifecycle_events][:startup].each(&:call)
+        sidekiq_config[:lifecycle_events][:startup].each(&:call)
       end
 
       it_behaves_like 'a scheduled heartbeat'

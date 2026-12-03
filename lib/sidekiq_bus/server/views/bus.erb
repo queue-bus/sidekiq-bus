@@ -23,7 +23,7 @@ function setSample() {
   app_hash = {}
   class_hash = {}
   event_hash = {}
-  query_string = params[:query].to_s.strip
+  query_string = request.params['query'].to_s.strip
 
   query_attributes = nil
   query_error = nil

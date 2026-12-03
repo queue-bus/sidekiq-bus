@@ -3,6 +3,16 @@
 This gem provides an adapter for Sidekiq for use in the [queue-bus](https://github.com/queue-bus/queue-bus) system.
 It uses Redis and the Sidekiq that you are already using to allow simple asynchronous communication between apps.
 
+### Requirements
+
+* Ruby 3.1 or newer
+* Sidekiq 6.5 through 8.x
+* queue-bus 0.13.6 or newer
+* [sidekiq-scheduler](https://github.com/sidekiq-scheduler/sidekiq-scheduler), only if you use `QueueBus.heartbeat!`
+  without Sidekiq Enterprise (see Heartbeat below)
+
+Upgrading from 3.x? See the [CHANGELOG](CHANGELOG.md).
+
 ### Install
 
 To install, include the 'sidekiq-bus' gem and add the following to your Rakefile:
@@ -12,16 +22,17 @@ require "sidekiq_bus/tasks"
 ```
 
 ### Configure
-Starting from version 7, Sidekiq no longer provides a standard Redis connection pool, instead providing a limited
-wrapper around the low-level RedisClient gem. To maintain compatibility with both QueueBus and later versions of
-Sidekiq, SidekiqBus now requires an explicit Redis handler. To preserve your existing QueueBus data, this handler should
-connect to the same Redis instance and database as your Sidekiq configuration.
+By default SidekiqBus stores its data through `Sidekiq.redis`. That works on Sidekiq 6.5 through 8.x:
+on Sidekiq 7+, `Sidekiq.redis` yields a RedisClient-based connection rather than a redis-rb one, and SidekiqBus
+adds back the redis-rb helpers queue-bus needs.
 
-The handler can be any object that responds to `call` and yields a Redis connection. In an initializer, set it with:
+If you would rather give QueueBus its own Redis pool (required before 4.0), set a handler. To
+preserve your existing QueueBus data, it should connect to the same Redis instance and database as Sidekiq. The
+handler can be any object that responds to `call` and yields a Redis connection. In an initializer:
 
 ```ruby
   # Naive example
-  SidekiqBus.redis_handler = ->(&block) { block.call(Redis.new(my_config) }
+  SidekiqBus.redis_handler = ->(&block) { block.call(Redis.new(my_config)) }
 
   # More typical example using the Redis-recommended ConnectionPool gem
   pool = ConnectionPool.new(size: pool_size, timeout: pool_timeout) { Redis.new(my_config) }
@@ -77,7 +88,7 @@ QueueBus.dispatch("app_b") do
 
   # the above all filter on just the event_type, but you can filter on anything
   # this would be _any_ event that has a user_id and the page value of homepage regardless of bus_event_type
-  subscribe "my_key", { "user_id" => :present, "page" => "homepage"} do
+  subscribe "my_key", { "user_id" => :present, "page" => "homepage"} do |attributes|
     Mixpanel.homepage_action!(attributes["action"])
   end
 end
@@ -120,7 +131,7 @@ class OtherSubscriber
     Metrics.record_user_action(attributes["bus_event_type"], attributes["id"])
   end
 
-  def homepage_method
+  def homepage_method(attributes)
     Mixpanel.homepage_action!(attributes["action"])
   end
 end
@@ -139,17 +150,53 @@ this to your `config/sidekiq.rb` file:
 # Load the environment here
 require './boot.rb'
 
-if Sidekiq.server?
+Sidekiq.configure_server do |config|
   # Load the queues into sidekiq:
   weights = {
     'app_events'    => 10,
     'app_heartbeat' => 3,
     'app_refresh'   => 1
   }
-  Sidekiq.options[:queues] =
-    SidekiqBus.generate_weighted_queues(overrides: weights, default: 2)
+  queues = SidekiqBus.generate_weighted_queues(overrides: weights, default: 2)
+  config.queues = queues.tally.map { |queue, weight| "#{queue},#{weight}" }
 end
 ```
+
+`generate_weighted_queues` returns an array with each queue name repeated once per unit of weight.
+It includes the queues subscribed for the app plus any queues named in `overrides`. Queues without
+an override get the `default:` weight, which is 1 if omitted. The `bus_incoming` queue is always added.
+
+The example above is for Sidekiq 7. On Sidekiq 6.5, use `config[:queues] = queues` instead.
+
+On Sidekiq 7, assign through `config.queues=` (the CLI has already applied its own queue list before
+this block runs, so `config[:queues] =` is ignored). Pass `"name,weight"` entries as shown: bare
+repeated names are read as weight 0, which puts Sidekiq in strict ordering and ignores the weights.
+
+### Web UI
+
+Requiring `sidekiq-bus` adds a **Bus** tab to Sidekiq's web UI. It lists subscriptions and can unsubscribe
+whole applications. Sidekiq::Web has no per-user permissions, so anyone who can reach it can use the Bus tab:
+mount it behind your app's authentication and only grant it to people who may change bus subscriptions.
+
+```ruby
+# config/routes.rb
+authenticate :user, ->(user) { user.admin? } do
+  mount Sidekiq::Web => '/sidekiq'
+end
+```
+
+### Heartbeat
+
+`QueueBus.heartbeat!` schedules a job that publishes a heartbeat event every minute (see `on_heartbeat` above).
+SidekiqBus picks the scheduler for you:
+
+* If Sidekiq Enterprise is loaded, it registers a [periodic job](https://github.com/sidekiq/sidekiq/wiki/Ent-Periodic-Jobs).
+* Otherwise it uses [sidekiq-scheduler](https://github.com/sidekiq-scheduler/sidekiq-scheduler), which you must add
+  to your Gemfile yourself (SidekiqBus raises if it is missing). If sidekiq-scheduler runs with
+  `dynamic: true`, the schedule is propagated through Redis rather than reloaded on boot.
+
+Run it from a Sidekiq server process, for example in `config/sidekiq.rb`. Don't enable both this and a separate
+heartbeat schedule.
 
 ### Commands
 
@@ -163,41 +210,38 @@ You'll then need to run Sidekiq. Make sure the bus_incoming queues and the ones 
 
 ### Local Mode
 
-For development, a local mode is provided and is specified in the configuration.
+For development, a local mode can be set in the configuration:
 
 ```ruby
-# config
 QueueBus.local_mode = :standalone
-or
+# or
 QueueBus.local_mode = :inline
+# or
+QueueBus.local_mode = :suppress
 ```
 
-Standalone mode does not require a separate queuebus:driver task to be running to process the
-incoming queue. Simply publishing to the bus will distribute the incoming events
-to the appropriate application specific queue.  A separate queuebus:work task does
-still need to be run to process these events
-
-Inline mode skips queue processing entirely and directly dispatches the
-event to the appropriate code block.
-
-You can also say `QueueBus.local_mode = :suppress` to turn off publishing altogether.
-This can be helpful inside some sort of migration, for example.
+* `:standalone` - publishing distributes events straight to the application specific queues, so a
+  separate `queuebus:driver` task is not needed to process the `bus_incoming` queue. A Sidekiq
+  worker still needs to run to process the events on those queues.
+* `:inline` - skips queues entirely and dispatches each event directly to the matching subscriber code.
+* `:suppress` - turns off publishing altogether. This can be helpful inside some sort of
+  migration, for example.
 
 ### Development
-
-#### Running Tests
 
 The test suite requires a Redis instance. For convenience, we provide Docker Compose configuration to run Redis in a container:
 
 ```bash
 docker-compose up -d
 
-bundle exec rspec
+bundle exec appraisal rspec
 ```
 
-The test suite uses database 15 by default to avoid conflicts with your development Redis data.
+The suite uses database 15 by default to avoid conflicts with your development Redis data. Override the
+connection string (including the database number) with the `REDIS_URL` environment variable.
 
-You can override the connection string (including the database number) by setting the `REDIS_URL` environment variable.
+The `Appraisals` file runs the suite against Sidekiq 6.5, 7 and 8. After changing it or the gemspec, regenerate the
+appraisal gemfiles with `bundle exec appraisal update`.
 
 ### TODO
 
