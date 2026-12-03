@@ -237,8 +237,10 @@ docker-compose up -d
 bundle exec appraisal rspec
 ```
 
-The suite uses database 15 by default to avoid conflicts with your development Redis data. Override the
-connection string (including the database number) with the `REDIS_URL` environment variable.
+The suite uses database 15 by default to avoid conflicts with your development Redis data, and flushes that
+database between examples (`flushdb`, never `flushall`). Each appraisal gemfile uses its own database (14 down to 9)
+so they can run in parallel. Override the connection string (including the database number) with the `REDIS_URL`
+environment variable; if you do, set `APPRAISAL_JOBS=1` since every gemfile would then share one database.
 
 The `Appraisals` file runs the suite against Sidekiq 6.5, 7 and 8. After changing it or the gemspec, regenerate the
 appraisal gemfiles with `bundle exec appraisal update`.

@@ -80,4 +80,33 @@ describe 'adapter is set' do
       it_behaves_like 'a scheduled heartbeat'
     end
   end
+
+  describe '.setup_heartbeat! with Sidekiq Enterprise' do
+    # Sidekiq Enterprise is proprietary, so stand in for the pieces of its API the adapter touches.
+    let(:manager) { instance_double('PeriodicManager', register: nil) }
+    let(:config) { double('Sidekiq config') }
+
+    before do
+      stub_const('Sidekiq::Enterprise', Module.new)
+      allow(config).to receive(:periodic).and_yield(manager)
+      allow(Sidekiq).to receive(:configure_server).and_yield(config)
+    end
+
+    it 'registers a per-minute periodic job for the heartbeat' do
+      QueueBus.adapter.setup_heartbeat!('bus_incoming')
+
+      expect(manager).to have_received(:register).with(
+        '* * * * *',
+        QueueBus::Worker.name,
+        args: [{ bus_class_proxy: 'QueueBus::Heartbeat' }.to_json],
+        queue: 'bus_incoming'
+      )
+    end
+
+    it 'does not load or configure sidekiq-scheduler' do
+      expect(Sidekiq).not_to receive(:set_schedule)
+
+      QueueBus.adapter.setup_heartbeat!('bus_incoming')
+    end
+  end
 end

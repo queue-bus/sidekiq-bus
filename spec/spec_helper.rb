@@ -5,7 +5,14 @@ require 'queue-bus'
 require 'adapter/support'
 reset_test_adapter
 
-ENV['REDIS_URL'] ||= 'redis://localhost:6379/15'
+# Each appraisal gemfile gets its own Redis database so the gemfiles can run in parallel without
+# `flushdb` in one run wiping data out from under another. Outside appraisal (or when REDIS_URL is
+# set explicitly) behavior is unchanged: database 15 by default.
+unless ENV['REDIS_URL']
+  gemfiles = Dir[File.expand_path('../gemfiles/*.gemfile', __dir__)]
+  index = gemfiles.index(File.expand_path(ENV['BUNDLE_GEMFILE'].to_s))
+  ENV['REDIS_URL'] = "redis://localhost:6379/#{index ? 14 - index : 15}"
+end
 
 require 'fileutils'
 
@@ -96,7 +103,7 @@ RSpec.configure do |config|
   end
   config.after(:each) do
     begin
-      QueueBus.redis(&:flushall)
+      QueueBus.redis(&:flushdb)
     rescue StandardError
     end
     QueueBus.send(:reset)
