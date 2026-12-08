@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-08
+
+### Changed
+- Gem now packages only runtime files (`lib/`, license, readme, changelog).
+
 ## [4.0.0] - 2026-12-03
 
 ### Added
